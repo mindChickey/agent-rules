@@ -1,0 +1,188 @@
+#!/usr/bin/env node
+
+const DEFAULT_BASE = "http://127.0.0.1:8080";
+const MAX_PAGES = 500;
+const MAX_MATCHES = 50;
+
+const ROW_PATTERN = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+const MODIFIED_PATTERN = /<td class="last-modified">([^<]*)<\/td>/i;
+const SIZE_PATTERN = /<td class="file-size"><code>([^<]*)<\/code><\/td>/i;
+const NAME_PATTERN = /<td class="display-name"><a href="([^"]*)">([^<]*)<\/a><\/td>/i;
+
+function usage() {
+  console.error("用法: file-search <filename> [--contains]");
+  console.error("在 HTTP_FILE_BASE（默认 http://127.0.0.1:8080）的 http-server 目录索引里按文件名查找。");
+  console.error("--contains  按文件名做不区分大小写的子串匹配；默认精确匹配。");
+}
+
+function parseArgs(argv) {
+  let exact = true;
+  const positional = [];
+  for (const arg of argv) {
+    if (arg === "--contains") exact = false;
+    else if (arg === "-h" || arg === "--help") return { help: true };
+    else if (arg.startsWith("-")) throw new Error(`未知参数: ${arg}`);
+    else positional.push(arg);
+  }
+  if (positional.length !== 1 || !positional[0]) {
+    throw new Error("需要一个文件名");
+  }
+  return { filename: positional[0], exact };
+}
+
+function baseUrl() {
+  const raw = process.env.HTTP_FILE_BASE || DEFAULT_BASE;
+  const url = new URL(raw);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("HTTP_FILE_BASE must be http or https");
+  }
+  if (!url.pathname.endsWith("/")) url.pathname += "/";
+  return url;
+}
+
+function decodeHtml(text) {
+  return text
+    .replaceAll("&amp;", "&")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&#39;", "'");
+}
+
+function basenameOf(label) {
+  const trimmed = label.endsWith("/") ? label.slice(0, -1) : label;
+  const parts = trimmed.split("/");
+  return parts[parts.length - 1] || trimmed;
+}
+
+function parseListing(html, pageUrl) {
+  const entries = [];
+  for (const match of html.matchAll(ROW_PATTERN)) {
+    const row = match[1];
+    const nameMatch = NAME_PATTERN.exec(row);
+    if (!nameMatch) continue;
+    const href = decodeHtml(nameMatch[1]);
+    const label = decodeHtml(nameMatch[2]);
+    const sizeMatch = SIZE_PATTERN.exec(row);
+    const modifiedMatch = MODIFIED_PATTERN.exec(row);
+    let resolved;
+    try {
+      resolved = new URL(href, pageUrl);
+    } catch {
+      continue;
+    }
+    const isDirectory = href.endsWith("/") || label.endsWith("/");
+    entries.push({
+      url: resolved,
+      href,
+      label,
+      isDirectory,
+      size: sizeMatch ? sizeMatch[1] : "",
+      modified: modifiedMatch ? modifiedMatch[1] : "",
+    });
+  }
+  return entries;
+}
+
+function isParentOrSelf(entry) {
+  const name = basenameOf(entry.label);
+  return name === "." || name === ".." || entry.href === "." || entry.href === "..";
+}
+
+function isGitDirectory(url) {
+  const parts = url.pathname.split("/").filter(Boolean);
+  return parts[parts.length - 1] === ".git";
+}
+
+function underBase(url, base) {
+  return url.origin === base.origin && url.pathname.startsWith(base.pathname);
+}
+
+function matchesName(label, filename, exact) {
+  const name = basenameOf(label);
+  if (exact) return name === filename;
+  return name.toLowerCase().includes(filename.toLowerCase());
+}
+
+async function findFile(filename, exact) {
+  const root = baseUrl();
+  const queue = [root.href];
+  const seen = new Set();
+  const matches = [];
+  const errors = [];
+  let pages = 0;
+
+  while (queue.length > 0 && pages < MAX_PAGES && matches.length < MAX_MATCHES) {
+    const pageUrl = new URL(queue.shift());
+    const key = pageUrl.origin + pageUrl.pathname;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pages += 1;
+
+    let html;
+    try {
+      const response = await fetch(pageUrl, { headers: { Accept: "text/html" } });
+      if (!response.ok) {
+        errors.push(`${pageUrl.pathname} HTTP ${response.status}`);
+        continue;
+      }
+      const contentType = response.headers.get("content-type") || "";
+      if (!contentType.includes("text/html")) continue;
+      html = await response.text();
+    } catch (error) {
+      errors.push(`${pageUrl.pathname} ${error.message}`);
+      continue;
+    }
+
+    if (!html.includes("Index of")) continue;
+
+    for (const entry of parseListing(html, pageUrl)) {
+      if (!underBase(entry.url, root) || isParentOrSelf(entry)) continue;
+      if (entry.isDirectory) {
+        if (isGitDirectory(entry.url)) continue;
+        const dirKey = entry.url.origin + entry.url.pathname;
+        if (!seen.has(dirKey)) queue.push(entry.url.href);
+        continue;
+      }
+      if (!matchesName(entry.label, filename, exact)) continue;
+      matches.push({
+        path: decodeURIComponent(entry.url.pathname),
+        url: entry.url.href,
+        size: entry.size,
+        modified: entry.modified,
+      });
+      if (matches.length >= MAX_MATCHES) break;
+    }
+  }
+
+  const payload = { base: root.href, filename, exact, matches };
+  if (matches.length === 0) {
+    payload.message = errors.length > 0 ? `未命中。读取目录时出错: ${errors[0]}` : "未命中";
+  }
+  if (pages >= MAX_PAGES || matches.length >= MAX_MATCHES) payload.truncated = true;
+  if (errors.length > 0) payload.errors = errors.slice(0, 10);
+  return payload;
+}
+
+let args;
+try {
+  args = parseArgs(process.argv.slice(2));
+} catch (error) {
+  console.error(error.message);
+  usage();
+  process.exit(2);
+}
+
+if (args.help) {
+  usage();
+  process.exit(0);
+}
+
+try {
+  const result = await findFile(args.filename, args.exact);
+  console.log(JSON.stringify(result, null, 2));
+  process.exit(result.matches.length > 0 ? 0 : 1);
+} catch (error) {
+  console.error(`查找失败: ${error.message}`);
+  process.exit(1);
+}

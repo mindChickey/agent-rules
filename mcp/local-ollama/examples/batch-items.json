@@ -1,0 +1,7 @@
+[
+  { "id": "util.py:add", "prompt": "为函数 add(a, b) 写一行中文注释说明。只输出注释。" },
+  { "id": "util.py:clamp", "prompt": "为函数 clamp(x, lo, hi) 写一行中文注释说明。只输出注释。" },
+  { "id": "util.py:is_even", "prompt": "为函数 is_even(n) 写一行中文注释说明。只输出注释。" },
+  { "id": "util.py:first", "prompt": "为函数 first(xs) 写一行中文注释说明。只输出注释。" },
+  { "id": "util.py:chunk", "prompt": "为函数 chunk(xs, n) 写一行中文注释说明。只输出注释。" }
+]

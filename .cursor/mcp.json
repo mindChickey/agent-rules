@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "http-file-finder": {
+      "command": "node",
+      "args": ["mcp/http-file-finder/src/index.js"],
+      "env": {
+        "HTTP_FILE_BASE": "http://127.0.0.1:8080"
+      }
+    },
+    "local-ollama": {
+      "command": "node",
+      "args": ["mcp/local-ollama/src/index.js"],
+      "env": {
+        "OLLAMA_BASE": "http://mac.local:11434",
+        "OLLAMA_MODEL": "xgemable-12b-coder:q4",
+        "WORKSPACE_ROOT": "/home/wang/CodeTest/cursor-tools"
+      }
+    }
+  }
+}
