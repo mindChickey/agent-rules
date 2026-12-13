@@ -44,6 +44,10 @@ function createServer() {
         prompt: z.string().min(1).describe("任务描述 + 必要的代码/文本上下文"),
         system: z.string().optional().describe("可选的系统提示词，用于固定角色和输出格式"),
         temperature: z.number().min(0).max(2).optional().describe("采样温度，默认 0.2；写代码建议保持低值"),
+        think: z
+          .boolean()
+          .optional()
+          .describe("是否开启模型思考，默认 false；开启后思考 token 会占用 num_predict 预算，容易导致空正文"),
         num_predict: z
           .number()
           .int()
@@ -59,14 +63,14 @@ function createServer() {
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
-    async ({ prompt, system, temperature, num_predict, model, images }) => {
+    async ({ prompt, system, temperature, think, num_predict, model, images }) => {
       if (images && images.length > 0) {
         return fail(
           "当前默认模型 xGemable-12B-coder-v2 不支持图片输入（无 vision 能力）。看图请改用带 vision 的模型，例如 translategemma:4b。"
         );
       }
       try {
-        return json(await ask({ prompt, system, temperature, numPredict: num_predict, model }));
+        return json(await ask({ prompt, system, temperature, think, numPredict: num_predict, model }));
       } catch (error) {
         return fail(`调用失败: ${error.message}`);
       }
@@ -92,6 +96,7 @@ function createServer() {
           .describe("任务数组，建议单批不超过 20 条"),
         system: z.string().optional().describe("整批共用的系统提示词"),
         temperature: z.number().min(0).max(2).optional().describe("采样温度，默认 0.2"),
+        think: z.boolean().optional().describe("是否开启模型思考，默认 false；开启后思考 token 会占用 num_predict 预算"),
         num_predict: z
           .number()
           .int()
@@ -103,9 +108,9 @@ function createServer() {
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
-    async ({ items, system, temperature, num_predict, model }) => {
+    async ({ items, system, temperature, think, num_predict, model }) => {
       try {
-        return json(await batchAsk({ items, system, temperature, numPredict: num_predict, model }));
+        return json(await batchAsk({ items, system, temperature, think, numPredict: num_predict, model }));
       } catch (error) {
         return fail(`批量调用失败: ${error.message}`);
       }
@@ -128,11 +133,12 @@ function createServer() {
         max_steps: z.number().int().min(1).max(16).optional().describe("工具循环步数上限，默认 8"),
         max_seconds: z.number().int().min(10).max(600).optional().describe("墙上时间上限（秒），默认 180"),
         temperature: z.number().min(0).max(2).optional().describe("采样温度，默认 0.2"),
+        think: z.boolean().optional().describe("是否开启模型思考，默认 false；开启会显著增加每步耗时"),
         model: z.string().optional().describe("覆盖默认模型名"),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
-    async ({ task, allow_shell, max_steps, max_seconds, temperature, model }) => {
+    async ({ task, allow_shell, max_steps, max_seconds, temperature, think, model }) => {
       try {
         const result = await runAgentTask({
           task,
@@ -140,6 +146,7 @@ function createServer() {
           maxSteps: max_steps,
           maxSeconds: max_seconds,
           temperature,
+          think,
           model,
         });
         return json(result);
@@ -163,6 +170,11 @@ function createServer() {
         max_num_predict: MAX_NUM_PREDICT,
         max_tool_output_chars: MAX_TOOL_OUTPUT,
         default_temperature: 0.2,
+        think_default: false,
+        think_note: "think 只能在请求级关闭；Modelfile 的 PARAMETER think false 是无效指令（官方 PR 未合并）",
+        empty_output_policy: "正文为空时先把 num_predict 翻倍重试一次，仍为空则显式报错，不再静默返回空串",
+        third_party_clients:
+          "让第三方客户端指向本地代理（node proxy.js，默认 127.0.0.1:11435），由代理注入 think:false 或 reasoning_effort:none",
         num_ctx: 8192,
         read_only_tools: ["grep", "read_file", "list_dir"],
         shell_whitelist: {

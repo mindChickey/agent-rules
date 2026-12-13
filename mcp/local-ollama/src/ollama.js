@@ -77,6 +77,31 @@ function timingsOf(payload) {
   };
 }
 
+/** 取正文；字段缺失时返回空串（不返回 undefined，调用方不必再兜底）。 */
+function contentOf(payload) {
+  return typeof payload?.message?.content === "string" ? payload.message.content : "";
+}
+
+/** 思考内容字符数：/api 用 message.thinking，/v1 用 reasoning_content。 */
+function thinkingCharsOf(payload) {
+  const message = payload?.message ?? payload?.choices?.[0]?.message ?? {};
+  const thinking = typeof message.thinking === "string" ? message.thinking : message.reasoning_content;
+  return typeof thinking === "string" ? thinking.length : 0;
+}
+
+/**
+ * 空正文的显式错误。
+ * 以前这里静默返回空串，「思考吃光 num_predict」会被当成正常结果一路传回调用方。
+ */
+function emptyOutputError({ model, doneReason, thinkingChars, numPredictUsed, think }) {
+  const hint = think
+    ? "本次显式开启了 think；若不需要思考请传 think:false，或提高 num_predict。"
+    : "think 可能没有生效（客户端未发 think:false，或模型/Ollama 版本行为变化），也可能 num_predict 不足以同时覆盖思考与正文。";
+  return new Error(
+    `模型返回空正文（model=${model}, done_reason=${doneReason ?? "unknown"}, thinking=${thinkingChars} 字符, num_predict 用到 ${numPredictUsed}）。${hint}`
+  );
+}
+
 export function assertInputSize(text) {
   if (typeof text !== "string") throw new Error("prompt 必须是字符串");
   if (text.length > MAX_INPUT_CHARS) {
@@ -88,8 +113,19 @@ export function assertInputSize(text) {
 
 /**
  * 单次问答。只发文本，模型不接触文件系统。
+ *
+ * 空正文不再静默：预算被思考吃光时先把 num_predict 翻倍重试一次，仍为空则抛错。
  */
-export async function ask({ prompt, system, temperature, numPredict, model, timeoutMs } = {}) {
+export async function ask({
+  prompt,
+  system,
+  temperature,
+  numPredict,
+  model,
+  timeoutMs,
+  think = false,
+  retryOnEmpty = true,
+} = {}) {
   assertInputSize(prompt);
   const cfg = config();
   const messages = [];
@@ -99,36 +135,78 @@ export async function ask({ prompt, system, temperature, numPredict, model, time
   }
   messages.push({ role: "user", content: prompt });
 
-  const payload = await request("/api/chat", {
-    method: "POST",
-    timeoutMs,
-    body: {
-      model: model || cfg.model,
-      messages,
-      stream: false,
-      think: false, // 模型卡要求关闭 thinking，否则 Q4 会吐思考残渣
-      keep_alive: "30m",
-      options: {
-        temperature: temperature ?? DEFAULT_TEMPERATURE,
-        num_ctx: DEFAULT_NUM_CTX,
-        num_predict: Math.min(numPredict ?? MAX_NUM_PREDICT, MAX_NUM_PREDICT),
-      },
-    },
-  });
+  const resolvedModel = model || cfg.model;
+  const firstBudget = Math.min(numPredict ?? MAX_NUM_PREDICT, MAX_NUM_PREDICT);
+  // 只重试一次：预算翻倍仍有上限，不会一路烧到 MAX_NUM_PREDICT。
+  const retryBudget = Math.min(firstBudget * 2, MAX_NUM_PREDICT);
+  const budgets = retryOnEmpty && retryBudget > firstBudget ? [firstBudget, retryBudget] : [firstBudget];
 
-  return {
-    text: payload?.message?.content ?? "",
-    model: payload?.model ?? model ?? cfg.model,
-    done_reason: payload?.done_reason ?? null,
-    timings: timingsOf(payload || {}),
-  };
+  for (let index = 0; index < budgets.length; index += 1) {
+    const budget = budgets[index];
+    const payload = await request("/api/chat", {
+      method: "POST",
+      timeoutMs,
+      body: {
+        model: resolvedModel,
+        messages,
+        stream: false,
+        think,
+        keep_alive: "30m",
+        options: {
+          temperature: temperature ?? DEFAULT_TEMPERATURE,
+          num_ctx: DEFAULT_NUM_CTX,
+          num_predict: budget,
+        },
+      },
+    });
+
+    const text = contentOf(payload);
+    const thinkingChars = thinkingCharsOf(payload);
+    const doneReason = payload?.done_reason ?? null;
+
+    if (text.trim()) {
+      return {
+        text,
+        model: payload?.model ?? resolvedModel,
+        done_reason: doneReason,
+        had_thinking: thinkingChars > 0,
+        thinking_chars: thinkingChars,
+        attempts: index + 1,
+        num_predict_used: budget,
+        timings: timingsOf(payload || {}),
+      };
+    }
+
+    // 空正文：只有「预算被写满」或「确有思考内容」才值得翻倍重试，且只重试一次。
+    const budgetExhausted = doneReason === "length" || thinkingChars > 0;
+    const hasRetry = index + 1 < budgets.length && budgetExhausted;
+    if (!hasRetry) {
+      throw emptyOutputError({
+        model: resolvedModel,
+        doneReason,
+        thinkingChars,
+        numPredictUsed: budget,
+        think: Boolean(think),
+      });
+    }
+  }
 }
 
 /**
  * 带工具的单次 chat 调用，供 agent 循环使用。
  * 返回原始 message（含可能的 tool_calls）与 timings。
+ * 不做空正文重试：是否收敛由调用方（agent 循环）判断。
  */
-export async function chatWithTools({ messages, tools, temperature, numPredict, model, timeoutMs, numCtx } = {}) {
+export async function chatWithTools({
+  messages,
+  tools,
+  temperature,
+  numPredict,
+  model,
+  timeoutMs,
+  numCtx,
+  think = false,
+} = {}) {
   const cfg = config();
   const payload = await request("/api/chat", {
     method: "POST",
@@ -138,7 +216,7 @@ export async function chatWithTools({ messages, tools, temperature, numPredict, 
       messages,
       ...(tools && tools.length ? { tools } : {}),
       stream: false,
-      think: false,
+      think,
       keep_alive: "30m",
       options: {
         temperature: temperature ?? DEFAULT_TEMPERATURE,
@@ -151,6 +229,8 @@ export async function chatWithTools({ messages, tools, temperature, numPredict, 
     message: payload?.message ?? {},
     model: payload?.model ?? model ?? cfg.model,
     done_reason: payload?.done_reason ?? null,
+    had_thinking: thinkingCharsOf(payload) > 0,
+    thinking_chars: thinkingCharsOf(payload),
     timings: timingsOf(payload || {}),
   };
 }
@@ -159,7 +239,15 @@ export async function chatWithTools({ messages, tools, temperature, numPredict, 
  * 批量问答：并发 2、逐条返回，单条失败不影响整批。
  * 这是「累活主力」——批量 docstring、注释翻译、逐文件审查。
  */
-export async function batchAsk({ items, system, temperature, numPredict, model, concurrency = 2 } = {}) {
+export async function batchAsk({
+  items,
+  system,
+  temperature,
+  numPredict,
+  model,
+  think,
+  concurrency = 2,
+} = {}) {
   if (!Array.isArray(items) || items.length === 0) throw new Error("items 必须是非空数组");
   const limit = Math.max(1, Math.min(Number(concurrency) || 2, 4));
   const results = new Array(items.length);
@@ -178,8 +266,16 @@ export async function batchAsk({ items, system, temperature, numPredict, model, 
           temperature,
           numPredict,
           model,
+          think,
         });
-        results[index] = { id, ok: true, text: answer.text, timings: answer.timings };
+        results[index] = {
+          id,
+          ok: true,
+          text: answer.text,
+          attempts: answer.attempts,
+          num_predict_used: answer.num_predict_used,
+          timings: answer.timings,
+        };
       } catch (error) {
         // 单条失败不中断整批，把错误原样带回给调用方判断。
         results[index] = { id, ok: false, error: error.message };

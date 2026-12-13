@@ -75,7 +75,24 @@ disable-model-invocation: true
 | 输出上限 | 8192 token |
 | 实际上下文 | 8192 token（16 GB 机器按此预算切块，别信 1M 宣传） |
 | 默认温度 | 0.2 |
-| thinking | 已强制关闭 |
+| thinking | 请求级强制关闭（`think:false`），可用 `think:true` 显式打开 |
+
+## thinking 与空输出
+
+- `think` **只能按请求关闭**：`/api/chat` 传顶层 `think:false`；OpenAI 兼容的 `/v1` 传 `reasoning_effort:"none"`。
+- Modelfile 里的 `PARAMETER think false` 是**无效指令**（Ollama 官方 PR 未合并）：`ollama create` 会照常成功，但这行被静默忽略。
+- `ask_worker` / `batch_ask` / `agent_task` 默认都发 `think:false`；需要思考时显式传 `think:true`（思考 token 会占用 `num_predict` 预算）。
+- **空正文不再静默**：正文为空且预算被打满（`done_reason=length`）或确有思考内容时，会先把 `num_predict` 翻倍重试**一次**；仍为空则显式报错，错误信息带 `done_reason`、thinking 字符数、实际用掉的 `num_predict`。
+- 这类失败在 `batch_ask` 里记为 `ok:false`，在 `agent_task` 里记为 `converged:false`（不再把空答案当收敛）。
+
+给**第三方客户端**（`ollama-mcp`、`mcp-castor` 这类不发 `think` 的工具）接上：
+
+```bash
+node mcp/local-ollama/proxy.js          # 默认 127.0.0.1:11435 -> mac.local:11434
+OLLAMA_HOST=http://127.0.0.1:11435 <第三方客户端>
+```
+
+代理会把 `/api/chat`、`/api/generate` 的 `think` 强制为 `false`，把 `/v1/chat/completions`、`/v1/completions` 的 `reasoning_effort` 覆盖为 `none`（不会产生重复键），其余路径原样透传；`PROXY_PRESERVE_THINK=1` 可关闭改写用于对照。
 
 ### 实测性能（M4 / 16 GB / Q4_K_M）
 

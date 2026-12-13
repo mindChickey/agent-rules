@@ -24,6 +24,8 @@ const USAGE = `用法:
   -s, --system        系统提示词
   -T, --temperature   采样温度（默认 0.2）
   -n, --num-predict   最大输出 token 数
+  --think             开启模型思考（默认关闭；开启会占用 num_predict 预算）
+  --no-think          强制关闭思考（默认行为，显式写法）
   --agent             让模型自己用只读工具（grep/read/list + 白名单 shell）
   --no-shell          --agent 模式下关闭 shell 工具
   --steps N           --agent 模式步数上限（默认 8）
@@ -86,6 +88,12 @@ function parseArgs(argv) {
       case "--num-predict":
         opts.numPredict = Number(next());
         break;
+      case "--think":
+        opts.think = true;
+        break;
+      case "--no-think":
+        opts.think = false;
+        break;
       default:
         if (arg.startsWith("-")) throw new Error(`未知选项 ${arg}`);
         opts.positional.push(arg);
@@ -121,6 +129,7 @@ async function main() {
       system: opts.system,
       temperature: opts.temperature,
       numPredict: opts.numPredict,
+      think: opts.think,
       model: opts.model,
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
@@ -139,6 +148,7 @@ async function main() {
       maxSteps: opts.steps,
       maxSeconds: opts.seconds,
       temperature: opts.temperature,
+      think: opts.think,
       model: opts.model,
     });
     if (opts.json) {
@@ -167,6 +177,7 @@ async function main() {
     system: opts.system,
     temperature: opts.temperature,
     numPredict: opts.numPredict,
+    think: opts.think,
     model: opts.model,
   });
 

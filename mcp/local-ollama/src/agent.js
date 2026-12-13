@@ -59,6 +59,7 @@ export async function runAgentTask({
   temperature,
   numPredict,
   model,
+  think,
 } = {}) {
   if (!task || typeof task !== "string") throw new Error("task 必填");
   const startedAt = Date.now();
@@ -85,11 +86,29 @@ export async function runAgentTask({
     }
 
     trimContext(messages);
-    const { message } = await chatWithTools({ messages, tools, temperature, numPredict, model });
+    const { message, done_reason, thinking_chars } = await chatWithTools({
+      messages,
+      tools,
+      temperature,
+      numPredict,
+      model,
+      think,
+    });
     const toolCalls = message.tool_calls || [];
     const text = (message.content || "").trim();
 
     if (toolCalls.length === 0) {
+      // 空正文不能当作「已收敛」——多半是思考吃光了 num_predict。
+      if (!text) {
+        return {
+          answer: null,
+          steps: step,
+          elapsed_ms: elapsed(),
+          converged: false,
+          trace,
+          note: `模型返回空正文（done_reason=${done_reason ?? "unknown"}，thinking=${thinking_chars} 字符），未收敛。多半是 think 未关闭或 num_predict 不足。`,
+        };
+      }
       return { answer: text, steps: step, elapsed_ms: elapsed(), converged: true, trace };
     }
 
