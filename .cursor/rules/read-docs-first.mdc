@@ -1,5 +1,5 @@
 ---
-description: 新会话先读 docs，再按任务读模块文档；与源码不一致时以 代码 为准
+description: 新会话先读 Documents，再按任务读模块文档；与源码不一致时以 代码 为准
 alwaysApply: true
 ---
 
@@ -7,7 +7,7 @@ alwaysApply: true
 
 了解或修改这个仓库时：
 
-1. 先读 `docs/README.md` 和 `docs/design_points.md`。
+1. 先读 `Documents/README.md`
 2. 再读和当前任务对应的模块文档
 3. 改代码、查行为、核对字段时，打开对应的 代码 文件。
 
